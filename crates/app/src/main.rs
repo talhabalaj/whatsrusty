@@ -1,3 +1,4 @@
+mod accessibility;
 mod audio;
 mod avatar;
 mod composer;
@@ -25,26 +26,30 @@ mod new_chat;
 mod mock;
 mod native_menu;
 mod pairing;
+mod panel;
 mod power;
 mod profile;
 mod recorder;
+mod settings;
 mod sidebar;
 mod state;
 mod text_replace;
 mod theme;
 mod updater;
 mod video_player;
+mod wa_link;
 
 use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use wa_backend::ConnectionState;
 
+use crate::chrome::Pressable as _;
 use crate::conversation::{ChatBinding, Conversation};
 use crate::sidebar::Sidebar;
 use crate::state::Store;
 use crate::theme::Theme;
 
-actions!(whatsapp_gpui, [Quit, Logout, CloseWindow]);
+actions!(whatsapp_gpui, [Quit, Logout, CloseWindow, About, HideApp, HideOthers, ShowAll, Minimize, Zoom, ShowMainWindow]);
 
 pub const SIDEBAR_WIDTH: f32 = 320.;
 
@@ -75,8 +80,7 @@ impl Root {
                 this.store.update(cx, |s, cx| s.window_activation_changed(active, cx));
                 if active {
                     this.store.read(cx).mark_selected_read();
-                    // Launch at Login may have been changed in System Settings meanwhile.
-                    refresh_menus(cx);
+                    dock::check_permission();
                 }
             }),
         ];
@@ -87,7 +91,7 @@ impl Root {
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::for_window(window);
-        // Text caret in the system accent blue, like native macOS text fields.
+        // Text caret in the accent color, like native macOS text fields.
         let component_theme = gpui_kit::component::Theme::global_mut(cx);
         if component_theme.colors.caret != theme.accent {
             component_theme.colors.caret = theme.accent;
@@ -146,7 +150,7 @@ impl Render for Root {
             .relative()
             .font_family(".SystemUIFont")
             .text_color(theme.text)
-            .on_action(cx.listener(|this, _: &Logout, _, cx| this.store.read(cx).logout()))
+            .on_action(cx.listener(|this, _: &Logout, window, cx| confirm_logout(this.store.clone(), window, cx)))
             // ⌘W through this window closes this one (the app-level handler is the fallback).
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
             .on_action(cx.listener(|this, _: &conversation::FindInChat, window, cx| {
@@ -241,7 +245,7 @@ fn lightbox_overlay(path: std::path::PathBuf, store: Entity<Store>, focus: &Focu
                 .size(px(36.))
                 .rounded_full()
                 .bg(white().opacity(0.15))
-                .hover(|s| s.bg(white().opacity(0.25)))
+                .pressable(white().opacity(0.25))
                 .cursor_pointer()
                 .flex()
                 .items_center()
@@ -277,7 +281,7 @@ fn lightbox_overlay(path: std::path::PathBuf, store: Entity<Store>, focus: &Focu
             .flex_none()
             .size(px(32.))
             .rounded_full()
-            .hover(|s| s.bg(white().opacity(0.18)))
+            .pressable(white().opacity(0.18))
             .cursor_pointer()
             .flex()
             .items_center()
@@ -470,7 +474,7 @@ fn video_overlay(video: state::OpenVideo, key: Option<String>, store: Entity<Sto
                 .size(px(30.))
                 .rounded_full()
                 .bg(white().opacity(0.15))
-                .hover(|s| s.bg(white().opacity(0.25)))
+                .pressable(white().opacity(0.25))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -562,25 +566,122 @@ fn init_logging() {
         .init();
 }
 
-/// Rebuilt when a checkmark changes (Launch at Login).
-fn refresh_menus(cx: &mut App) {
-    let mut items = Vec::new();
+fn set_menus(cx: &mut App) {
+    use gpui_kit::component::input;
+    let line = MenuItem::separator;
+    let mut app = vec![MenuItem::action(format!("About {}", identity::APP_NAME), About)];
     if updater::is_available() {
-        items.extend([MenuItem::action("Check for Updates…", updater::CheckForUpdates), MenuItem::separator()]);
+        app.push(MenuItem::action("Check for Updates…", updater::CheckForUpdates));
     }
-    if login_item::is_available() {
-        items.extend([
-            MenuItem::action("Launch at Login", login_item::ToggleLaunchAtLogin).checked(login_item::is_enabled()),
-            MenuItem::separator(),
-        ]);
-    }
-    items.extend([
-        MenuItem::action("Log Out", Logout),
-        MenuItem::separator(),
-        MenuItem::action("Close Window", CloseWindow),
-        MenuItem::action("Quit", Quit),
+    app.extend([
+        line(),
+        MenuItem::action("Settings…", settings::ShowSettings),
+        line(),
+        MenuItem::os_submenu("Services", SystemMenuType::Services),
+        line(),
+        MenuItem::action(format!("Hide {}", identity::APP_NAME), HideApp),
+        MenuItem::action("Hide Others", HideOthers),
+        MenuItem::action("Show All", ShowAll),
+        line(),
+        MenuItem::action("Log Out…", Logout),
+        line(),
+        MenuItem::action(format!("Quit {}", identity::APP_NAME), Quit),
     ]);
-    cx.set_menus(vec![Menu { name: identity::APP_NAME.into(), items, disabled: false }]);
+    cx.set_menus(vec![
+        Menu::new(identity::APP_NAME).items(app),
+        Menu::new("File").items([
+            MenuItem::action("New Message", sidebar::NewMessage),
+            line(),
+            MenuItem::action("Close Window", CloseWindow),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::os_action("Undo", input::Undo, OsAction::Undo),
+            MenuItem::os_action("Redo", input::Redo, OsAction::Redo),
+            line(),
+            MenuItem::os_action("Cut", input::Cut, OsAction::Cut),
+            MenuItem::os_action("Copy", input::Copy, OsAction::Copy),
+            MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
+            MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll),
+            line(),
+            MenuItem::action("Find in Conversation", conversation::FindInChat),
+            MenuItem::action("Search All Chats", sidebar::SearchChats),
+        ]),
+        Menu::new("Conversation").items([
+            MenuItem::action("Next Conversation", sidebar::NextChat),
+            MenuItem::action("Previous Conversation", sidebar::PreviousChat),
+        ]),
+        Menu::new("Window").items([
+            MenuItem::action("Minimize", Minimize),
+            MenuItem::action("Zoom", Zoom),
+            line(),
+            MenuItem::action(identity::APP_NAME, ShowMainWindow),
+        ]),
+    ]);
+}
+
+/// What the app and window menus do, also while no window of ours has the keyboard.
+fn init_menu_actions(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("cmd-h", HideApp, None),
+        KeyBinding::new("alt-cmd-h", HideOthers, None),
+        KeyBinding::new("cmd-m", Minimize, None),
+        KeyBinding::new("cmd-0", ShowMainWindow, None),
+    ]);
+    cx.on_action(|_: &About, cx| {
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            objc2_app_kit::NSApplication::sharedApplication(mtm).orderFrontStandardAboutPanel(None);
+        }
+        cx.activate(true);
+    });
+    cx.on_action(|_: &HideApp, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &Minimize, cx| {
+        if !panel::minimize_current() {
+            in_active_window(cx, |window| window.minimize_window());
+        }
+    });
+    cx.on_action(|_: &Zoom, cx| in_active_window(cx, |window| window.zoom_window()));
+    cx.on_action(|_: &ShowMainWindow, cx| {
+        if let Some(store) = cx.try_global::<MainStore>().map(|g| g.0.clone()) {
+            cx.defer(move |cx| open_main_window(store, cx));
+        }
+    });
+}
+
+/// Deferred: an action dispatched through a window has that window leased.
+fn in_active_window(cx: &mut App, act: impl FnOnce(&mut Window) + 'static) {
+    if let Some(window) = cx.active_window() {
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, _| act(window));
+        });
+    }
+}
+
+/// Unlinking deletes everything here, so ask first.
+fn confirm_logout(store: Entity<Store>, window: &mut Window, cx: &mut App) {
+    let detail = "This Mac is unlinked from WhatsApp and its copy of your chats is deleted. Your phone keeps them.";
+    let answers = &[PromptButton::new("Log Out"), PromptButton::cancel("Cancel")];
+    let answer = window.prompt(PromptLevel::Warning, "Log out of WhatsApp?", Some(detail), answers, cx);
+    cx.spawn(async move |cx| {
+        if answer.await == Ok(0) {
+            cx.update(|cx| store.read(cx).logout());
+        }
+    })
+    .detach();
+}
+
+/// `WA_HIDDEN=1`: for tests. Windows are made but never shown, with no Dock icon and without
+/// taking the focus; `WA_DEBUG_UI` drives them and saves pictures.
+pub fn hidden() -> bool {
+    std::env::var_os("WA_HIDDEN").is_some()
+}
+
+/// `WA_HIDDEN=edge`: the main window is real, but all except two points of it lies past the
+/// right edge of the screen. Only WindowServer draws Liquid Glass, so pictures of it
+/// (`screencapture -l`) need this.
+fn at_edge() -> bool {
+    std::env::var_os("WA_HIDDEN").is_some_and(|v| v == "edge")
 }
 
 fn force_appearance(mode: &str) {
@@ -603,12 +704,19 @@ fn open_main_window(store: Entity<Store>, cx: &mut App) {
         cx.activate(true);
         return;
     }
+    if store.read(cx).main_window_opening {
+        return;
+    }
+    store.update(cx, |s, _| s.main_window_opening = true);
     // Test hook: WA_DEBUG_MAIN_SIZE="<w>,<h>" opens the window at that size.
     let (w, h) = std::env::var("WA_DEBUG_MAIN_SIZE")
         .ok()
         .and_then(|v| v.split_once(',').and_then(|(w, h)| Some((w.trim().parse().ok()?, h.trim().parse().ok()?))))
         .unwrap_or((1080., 720.));
-    let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
+    let mut bounds = Bounds::centered(None, size(px(w), px(h)), cx);
+    if at_edge() && let Some(screen) = cx.primary_display() {
+        bounds.origin.x = screen.bounds().right() - px(2.);
+    }
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
@@ -617,14 +725,33 @@ fn open_main_window(store: Entity<Store>, cx: &mut App) {
             traffic_light_position: Some(point(px(18.), px(18.))),
         }),
         window_min_size: Some(size(px(720.), px(480.))),
+        show: !hidden() || at_edge(),
+        focus: !hidden(),
         ..Default::default()
     };
     let s = store.clone();
-    match gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Root::new(s, window, cx))) {
-        Ok((handle, _)) => store.update(cx, |s, _| s.main_window = Some(handle)),
-        Err(e) => log::error!("opening the main window failed: {e:#}"),
-    }
-    cx.activate(true);
+    let opened = gpui_kit::open_window(options, cx, |window, cx| {
+        s.update(cx, |s, _| s.main_window = Some(window.window_handle()));
+        cx.new(|cx| Root::new(s, window, cx))
+    });
+    cx.spawn(async move |cx| {
+        if let Err(e) = opened.await {
+            log::error!("opening the main window failed: {e:#}");
+        }
+        if at_edge() && let Some(mtm) = objc2::MainThreadMarker::new() {
+            // Drawing stops in a covered window; above the others, the strip stays uncovered.
+            for window in objc2_app_kit::NSApplication::sharedApplication(mtm).windows() {
+                window.setLevel(objc2_app_kit::NSFloatingWindowLevel);
+            }
+        }
+        cx.update(|cx| {
+            store.update(cx, |s, _| s.main_window_opening = false);
+            if !hidden() {
+                cx.activate(true);
+            }
+        });
+    })
+    .detach();
 }
 
 fn main() {
@@ -641,6 +768,14 @@ fn main() {
     let backend = if std::env::var_os("WA_MOCK").is_some() { mock::spawn() } else { live_backend() };
 
     let app = gpui_kit::application();
+    let headless = hidden() && !at_edge();
+    let app = if headless { app.with_windowing(WindowingRequest::Headless) } else { app };
+    // whatsapp:// links (the browser's "Open WhatsApp" on wa.me pages); the callback has no
+    // `App`, so they go through a channel. Ones from launching the app wait in it.
+    let (url_tx, url_rx) = flume::unbounded::<Vec<String>>();
+    app.on_open_urls(move |urls| {
+        let _ = url_tx.send(urls);
+    });
     // Dock icon click / launching the app again while it runs: the window may have been closed
     // (the app keeps running in the background, like Messages), so bring it back.
     app.on_reopen(|cx| {
@@ -649,7 +784,11 @@ fn main() {
         }
     });
     app.run(move |cx| {
+        if at_edge() {
+            cx.set_activation_policy(ActivationPolicy::Accessory);
+        }
         gpui_kit::init(cx);
+        accessibility::init(cx);
         // Test hook: WA_DEBUG_APPEARANCE=dark|light overrides the system appearance.
         if let Ok(mode) = std::env::var("WA_DEBUG_APPEARANCE") {
             force_appearance(&mode);
@@ -663,6 +802,9 @@ fn main() {
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-w", CloseWindow, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_action(|_: &CloseWindow, cx| {
+            if panel::close_current() {
+                return;
+            }
             // `active_window` can be None right after activation; then only a lone window is
             // a safe guess (never close the main window for a mini one, or vice versa).
             // Deferred: when dispatched through the window, that window is leased right now.
@@ -674,10 +816,11 @@ fn main() {
             }
         });
         updater::init(cx);
-        login_item::init(cx);
-        refresh_menus(cx);
+        init_menu_actions(cx);
 
         let store = Store::create(backend.clone(), cx);
+        settings::init(&store, cx);
+        set_menus(cx);
         dock::track(&store, cx);
         power::track(&store, cx);
         // A notification: Reply sends what was typed, Mark as Read reads the chat, and
@@ -698,6 +841,18 @@ fn main() {
             }
         });
         cx.set_global(MainStore(store.clone()));
+        cx.spawn(async move |cx| {
+            while let Ok(urls) = url_rx.recv_async().await {
+                cx.update(|cx| {
+                    for url in urls {
+                        if !wa_link::open(&url, cx) {
+                            log::warn!("can't open link {url}");
+                        }
+                    }
+                });
+            }
+        })
+        .detach();
         let quit_store = store.clone();
         cx.on_app_quit(move |cx| {
             // Let the backend flush, fail pending sends and close its databases before exit.
@@ -830,6 +985,8 @@ fn main() {
             let video = state::OpenVideo { path: path.into(), width: None, height: None };
             debug_store.update(cx, |s, cx| s.open_video_in(video, None, cx));
         }
-        cx.activate(true);
+        if !hidden() {
+            cx.activate(true);
+        }
     });
 }

@@ -34,12 +34,19 @@ pub fn pop_out(store: &Entity<Store>, jid: String, cx: &mut App) {
         let shown = store.read(cx).popped.get(&jid).map(|p| p.window).is_some_and(|window| {
             window.update(cx, |_, window, _| window.activate_window()).is_ok()
         });
-        // The chat moves out of the main window, which closes (the Dock icon reopens it).
-        if (shown || open(store.clone(), jid, cx))
-            && let Some(main) = store.read(cx).main_window
-        {
-            let _ = main.update(cx, |_, window, _| window.remove_window());
-        }
+        let opened = if shown { Task::ready(true) } else { open(store.clone(), jid, cx) };
+        cx.spawn(async move |cx| {
+            if !opened.await {
+                return;
+            }
+            // The chat moves out of the main window, which closes (the Dock icon reopens it).
+            cx.update(|cx| {
+                if let Some(main) = store.read(cx).main_window {
+                    let _ = main.update(cx, |_, window, _| window.remove_window());
+                }
+            });
+        })
+        .detach();
     });
 }
 
@@ -57,8 +64,8 @@ pub fn open_in_main(store: &Entity<Store>, jid: String, cx: &mut App) {
     });
 }
 
-/// Whether the window opened.
-fn open(store: Entity<Store>, jid: String, cx: &mut App) -> bool {
+/// Resolves to whether the window opened.
+fn open(store: Entity<Store>, jid: String, cx: &mut App) -> Task<bool> {
     let name = store.read(cx).chats.iter().find(|c| c.jid == jid).map_or_else(|| jid.clone(), |c| c.name.clone());
     // The frame it had last time, if it's still on a screen; else the top right of the
     // main screen, cascading.
@@ -80,21 +87,27 @@ fn open(store: Entity<Store>, jid: String, cx: &mut App) -> bool {
             traffic_light_position: Some(point(px(13.), px((MINI_HEADER_HEIGHT - 14.) / 2.))),
         }),
         window_min_size: Some(MIN_SIZE),
+        show: !crate::hidden(),
+        focus: !crate::hidden(),
         ..Default::default()
     };
     let (s, j) = (store.clone(), jid.clone());
-    match gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| MiniChat::new(s, j, window, cx))) {
+    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+        let chat = cx.new(|cx| MiniChat::new(s, j, window, cx));
+        configure_native(window);
+        chat
+    });
+    cx.spawn(async move |cx| match opened.await {
         Ok((handle, _)) => {
             log::info!("popped out {jid}");
             store.update(cx, |s, _| s.set_popped(&jid, Some(handle)));
-            let _ = handle.update(cx, |_, window, _| configure_native(window));
             true
         }
         Err(e) => {
             log::error!("opening a mini window failed: {e:#}");
             false
         }
-    }
+    })
 }
 
 /// Floating level (only on this Space: no "join all Spaces") and a size limit.
@@ -154,7 +167,7 @@ impl MiniChat {
                 let active = window.is_window_active();
                 this.store.update(cx, |s, cx| s.window_activation_changed(active, cx));
                 let store = this.store.read(cx);
-                if window.is_window_active() && store.popped.get(&this.jid).is_some_and(|p| p.at_latest) {
+                if store.chat_on_screen(&this.jid, cx) {
                     store.mark_read_if_unread(&this.jid);
                 }
             }),

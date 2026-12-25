@@ -5,6 +5,12 @@ use std::path::{Path, PathBuf};
 
 pub const APP_NAME: &str = if cfg!(debug_assertions) { "WhatsRusty Dev" } else { "WhatsRusty" };
 pub const RELEASE_BUNDLE_ID: &str = "me.balaj.WhatsRusty";
+
+/// This build's bundle identifier.
+pub fn bundle_id() -> &'static str {
+    if cfg!(debug_assertions) { "me.balaj.WhatsRusty.dev" } else { RELEASE_BUNDLE_ID }
+}
+
 const DIR_NAME: &str = if cfg!(debug_assertions) { "WhatsRustyDev" } else { "WhatsRusty" };
 /// Folder name used before the rename, by both Debug and Release builds.
 const LEGACY_DIR_NAME: &str = "WhatsApp GPUI";

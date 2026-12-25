@@ -28,11 +28,11 @@ own title and avatar. Apple's model is that content belongs in the glass view's
 | **Render parts of the window into extra Metal surfaces hosted inside the glass views** | **Chosen.** Content stays GPUI (same elements, theme, hit testing, focus, IME); the list renders into the main layer beneath. Needs a small renderer patch. |
 | Transparent child `NSWindow`s over the bars, each a second GPUI window | Two GPUI windows share entities but not focus, key window, IME or hit testing; the composer's text input and its popups would have to cross windows. Child windows also lag the parent during resize. Rejected. |
 | Native AppKit controls for the bars (NSTextView composer, NSButton header) | Real glass with no renderer work, but the composer (mentions, emoji completion, voice-note recorder, attachment tray, reply/edit bars, drag and drop) would have to be rewritten in AppKit, and its look would diverge from the GPUI UI. Rejected. |
-| Fake glass drawn by GPUI (backdrop blur shader) | Being explored separately in the main checkout. Not Apple's material (no refraction, no adaptive tint, no system updates). |
+| Fake glass drawn by GPUI (backdrop blur shader) | Not Apple's material (no refraction, no adaptive tint, no system updates). |
 
 ## How it works
 
-### GPUI: scene panes (`vendor/gpui-pre`)
+### GPUI: scene panes (`vendor/gpui`)
 
 `Window::paint_pane(id, bounds, corner_radius, material, f)` routes every primitive
 painted inside `f` into a **pane**: a child `Scene` stored on the main scene, in
@@ -51,7 +51,7 @@ pane only exists in frames that have overlays.
 platform renders panes. Platforms that don't would draw nothing for a pane, so the app
 only uses panes when it returns `true`.
 
-### Renderer (`vendor/gpui-pre-apple/src/metal_renderer.rs`)
+### Renderer (`vendor/gpui_platform_apple/src/metal_renderer.rs`)
 
 - `draw_with_panes(scene, panes, transaction)` encodes the main scene and each pane's
   scene into its own drawable **in one command buffer**, and presents them together.
@@ -62,13 +62,13 @@ only uses panes when it returns `true`.
   its size) is kept per layer; if it matches, the pane isn't drawn or presented and its
   layer keeps showing the previous drawable. While scrolling under the bars only the
   main surface is redrawn. Paths and video surfaces always count as changed.
+- The numbers below came from the previous GPUI (gpui-pre 0.3.10), with a frame log that has
+  since been removed.
 - Snapshots (`--features snapshots`) composite pane content back into window
   coordinates, so `WA_DEBUG_UI … shot` still shows the header and composer. They can't
   show the glass itself, which only exists in WindowServer.
-- `GPUI_FRAME_STATS=<file>` logs per-frame encode time, GPU start/end and present
-  timestamps (used for the numbers below; zero cost when unset).
 
-### macOS (`vendor/gpui-pre-macos/src/panes.rs`, `window.rs`)
+### macOS (`vendor/gpui_platform_macos/src/panes.rs`, `window.rs`)
 
 - Each pane gets a layer-hosting `GPUIPaneView` whose layer is the pane's `CAMetalLayer`.
   Glass panes wrap it in a `GPUIGlassPaneView` (an `NSGlassEffectView` subclass) as its
@@ -167,7 +167,7 @@ runs (WindowServer ±7 ms/s while scrolling).
 | App CPU (s per 8 s) | 3.24 | 3.27 | 3.50 | **3.29** | 3.29 |
 | WindowServer CPU (s per 8 s) | 3.76 | 3.78 | 3.76 | **3.77** | 3.82 |
 
-("–": the pristine baseline has no frame-stats instrumentation; its trace-based numbers
+("–": the pristine baseline has no frame timing instrumentation; its trace-based numbers
 match "no glass", which shows the renderer patch costs nothing when no panes are used.)
 
 ### Where the WindowServer cost comes from (anim, ms/s of WindowServer GPU)
@@ -217,14 +217,12 @@ the layer beneath is presented).
 
 ## Risks
 
-- **Vendored GPUI.** `gpui-pre`, `gpui-pre-apple` and `gpui-pre-macos` 0.3.10 are vendored
-  and patched (`[patch.crates-io]`). The first commit on the branch is the pristine copy,
-  so `git diff 2fb6591 -- vendor` shows the patch (~1,000 lines, mostly new code in
-  `panes.rs`, `scene.rs` and `metal_renderer.rs`; search "whatsapp-gpui patch"). Upgrading
-  GPUI means re-applying it.
+- **Vendored GPUI.** `gpui`, `gpui_platform_apple` and `gpui_platform_macos` 0.3.0 (what GPUI
+  Kit 1.1.0 uses) are vendored and patched (`[patch.crates-io]`). Search "whatsapp-gpui
+  patch" for the changes, mostly in `panes.rs`, `scene.rs` and `metal_renderer.rs`. Upgrading
+  GPUI means re-applying them.
 - **cbindgen pitfall:** `metal_renderer.rs` and any module it declares are scanned into the
-  Metal shader header. An `extern "C"` declaration there broke shader compilation at
-  runtime, so `frame_stats.rs` avoids one.
+  Metal shader header. An `extern "C"` declaration there breaks shader compilation at runtime.
 - **Private AppKit behavior:** the deadlock above came from AppKit calling back into the
   GPUI view during a transaction commit. Other callbacks could appear in future macOS
   versions; the rule is "never commit a transaction while holding the window lock".
@@ -257,8 +255,8 @@ the field's capsule (−15 ms/s), and use the `clear` style (−26 ms/s).
 
 ```sh
 packaging/release.sh --no-notarize    # signed app in build/release/export
-# glass on / off in the same binary; GPUI_FRAME_STATS logs frames
-HOME=$(mktemp -d) WA_MOCK=1 WA_GLASS=1 GPUI_FRAME_STATS=/tmp/frames.csv \
+# WA_GLASS=1 / WA_GLASS=0: glass on / off in the same binary
+HOME=$(mktemp -d) WA_MOCK=1 WA_GLASS=1 \
   WA_DEBUG_SELECT=15551110009@s.whatsapp.net WA_DEBUG_UI="wait 1500; scrollbench 700,300 10" \
   build/release/export/WhatsRusty.app/Contents/MacOS/WhatsRusty -ApplePersistenceIgnoreState YES
 xcrun xctrace record --template 'Metal System Trace' --all-processes --time-limit 6s --output run.trace

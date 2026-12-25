@@ -1,13 +1,10 @@
 //! "Launch at Login" via `SMAppService.mainAppService` (macOS 13+). Only offered when running
 //! from an app bundle; the system tracks the registration per bundle.
 
-use gpui_kit::*;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject};
 use objc2::msg_send;
 use objc2_foundation::{NSBundle, NSError};
-
-actions!(whatsrusty_login_item, [ToggleLaunchAtLogin]);
 
 #[link(name = "ServiceManagement", kind = "framework")]
 unsafe extern "C" {}
@@ -15,13 +12,6 @@ unsafe extern "C" {}
 /// `SMAppServiceStatus`
 const STATUS_ENABLED: isize = 1;
 const STATUS_REQUIRES_APPROVAL: isize = 2;
-
-pub fn init(cx: &mut App) {
-    cx.on_action(|_: &ToggleLaunchAtLogin, cx| {
-        toggle();
-        crate::refresh_menus(cx);
-    });
-}
 
 pub fn is_available() -> bool {
     let main = NSBundle::mainBundle();
@@ -43,7 +33,7 @@ fn status() -> Option<isize> {
     Some(unsafe { msg_send![&*service, status] })
 }
 
-fn toggle() {
+pub fn toggle() {
     let Some(service) = service() else { return };
     let status: isize = unsafe { msg_send![&*service, status] };
     let registered = matches!(status, STATUS_ENABLED | STATUS_REQUIRES_APPROVAL);

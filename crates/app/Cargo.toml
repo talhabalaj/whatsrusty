@@ -12,7 +12,7 @@ wa-backend.workspace = true
 anyhow.workspace = true
 flume.workspace = true
 log.workspace = true
-gpui-kit = "0.8.1"
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 chrono = "0.4"
 serde_json = "1"
 emojis = "0.9"
@@ -25,8 +25,8 @@ qrcode = { version = "0.14", default-features = false }
 dirs = "6"
 env_logger = "0.11"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSURL", "NSString", "NSGeometry", "NSNotification", "NSOperation", "block2", "NSBundle", "NSError", "NSDistributedNotificationCenter"] }
-objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSView", "NSResponder", "NSGraphics", "NSScreen", "block2", "NSApplication", "NSDockTile", "NSAppearance", "NSEvent", "NSMenu", "NSMenuItem", "NSWorkspace"] }
+objc2-foundation = { version = "0.3", features = ["NSURL", "NSString", "NSGeometry", "NSNotification", "NSOperation", "block2", "NSBundle", "NSError", "NSDistributedNotificationCenter", "NSArray", "NSData", "NSDictionary"] }
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSView", "NSResponder", "NSGraphics", "NSScreen", "block2", "NSApplication", "NSDockTile", "NSAppearance", "NSEvent", "NSMenu", "NSMenuItem", "NSWorkspace", "NSAccessibilityProtocols", "NSBitmapImageRep", "NSButton", "NSCell", "NSColor", "NSColorSpace", "NSControl", "NSFont", "NSGridView", "NSImage", "NSImageRep", "NSParagraphStyle", "NSPopUpButton", "NSStackView", "NSText", "NSTextField", "NSToolbar", "NSToolbarItem"] }
 objc2-av-kit = { version = "0.3", default-features = false, features = ["std", "AVPlayerView", "objc2-app-kit", "objc2-av-foundation"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationSettings"] }
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVPlayer", "AVPlayerItem", "AVAsset", "AVCaptureDevice", "AVMediaFormat", "block2"] }
@@ -34,12 +34,11 @@ block2 = "0.6"
 raw-window-handle = "0.6"
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "block2", "AVAudioEngine", "AVAudioNode", "AVAudioIONode", "AVAudioBuffer", "AVAudioFormat", "AVAudioTime", "AVAudioTypes", "AVAudioMixing", "AVAudioChannelLayout"] }
 rodio = { version = "0.23", default-features = false, features = ["playback", "wav"] }
-# Only for the `snapshots` feature (gpui-kit's own test-support pulls in a conflicting gpui-fast).
-gpui-pre = { version = "0.3.10", optional = true, features = ["test-support"] }
-gpui-pre-macos = { version = "0.3.10", optional = true, features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 [features]
 # Debug builds whose WA_DEBUG_UI script can save window snapshots ("shot <file.png>"),
 # rendered offscreen, so they work with the screen locked.
-snapshots = ["dep:gpui-pre", "dep:gpui-pre-macos"]
+snapshots = ["gpui-kit/test-support"]
+# gpui-kit's driver (GPUI_KIT_DRIVER=stdin): clicks, keys and screenshots from a script.
+driver = ["snapshots", "gpui-kit/driver"]

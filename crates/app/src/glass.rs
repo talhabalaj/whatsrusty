@@ -5,6 +5,8 @@
 
 use gpui_kit::*;
 
+use crate::chrome::Pressable as _;
+
 /// Whether this window draws real glass. `WA_GLASS=0` turns it off (for comparisons).
 pub fn enabled(window: &Window) -> bool {
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -28,7 +30,7 @@ pub fn circle_button(id: &'static str, size: f32, hover: Hsla, button: Stateful<
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .hover(move |s| s.bg(hover));
+        .pressable(hover);
     glass(id, size / 2., button)
 }
 
@@ -67,14 +69,6 @@ pub struct Pane {
     radius: Pixels,
     material: PaneMaterial,
     child: AnyElement,
-}
-
-impl IntoElement for Pane {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for Pane {

@@ -327,14 +327,17 @@ thread_local! {
     static PRIMARY_PRESS: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Open a link in the default browser / mail app (NSWorkspace, the serialized URL).
+/// Open a link: wa.me chat links here ([`crate::wa_link`]), the rest in the default
+/// browser / mail app (NSWorkspace, the serialized URL).
 /// `WA_DEBUG_NO_OPEN=1` only logs it.
 pub fn open(link: &Link, cx: &mut App) {
     if std::env::var_os("WA_DEBUG_NO_OPEN").is_some() {
         eprintln!("[links] open {}", link.url);
         return;
     }
-    cx.open_url(link.url.as_str());
+    if !crate::wa_link::open(link.url.as_str(), cx) {
+        cx.open_url(link.url.as_str());
+    }
 }
 
 /// Bubble text with its links clickable: normal ones open, suspicious ones ask first

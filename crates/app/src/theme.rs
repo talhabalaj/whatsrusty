@@ -29,7 +29,7 @@ pub struct Theme {
     pub avatar_bottom: Hsla,
     pub unread_dot: Hsla,
     pub failed: Hsla,
-    /// Over the backdrop blur of the header and composer bars.
+    /// The header and composer bars where there is no Liquid Glass.
     pub bar_tint: Hsla,
 }
 
@@ -39,10 +39,29 @@ fn c(v: Rgba) -> Hsla {
 
 impl Theme {
     pub fn for_window(window: &Window) -> Self {
-        match window.appearance() {
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::dark(),
-            _ => Self::light(),
+        let (light, dark) = crate::settings::get().accent.colors();
+        let theme = match window.appearance() {
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::dark().with_accent(dark),
+            _ => Self::light().with_accent(light),
+        };
+        if crate::accessibility::more_contrast() { theme.with_more_contrast() } else { theme }
+    }
+
+    /// For the Mac's Increase Contrast setting.
+    fn with_more_contrast(self) -> Self {
+        Self {
+            text_secondary: self.text.opacity(0.75),
+            separator: self.text.opacity(0.4),
+            sidebar_border: self.text.opacity(0.4),
+            surface_border: self.text.opacity(0.5),
+            ..self
         }
+    }
+
+    /// The user's color, for everything of theirs.
+    fn with_accent(self, color: u32) -> Self {
+        let accent = c(rgb(color));
+        Self { accent, row_selected: accent, bubble_out: accent, unread_dot: accent, ..self }
     }
 
     pub fn light() -> Self {
@@ -70,7 +89,7 @@ impl Theme {
             avatar_bottom: c(rgb(0x858994)),
             unread_dot: c(rgb(0x0a7cff)),
             failed: c(rgb(0xff3b30)),
-            bar_tint: c(rgba(0xf6f6f6b8)),
+            bar_tint: c(rgba(0xf6f6f6ff)),
         }
     }
 
@@ -99,7 +118,7 @@ impl Theme {
             avatar_bottom: c(rgb(0x6c707a)),
             unread_dot: c(rgb(0x0a84ff)),
             failed: c(rgb(0xff453a)),
-            bar_tint: c(rgba(0x262628b3)),
+            bar_tint: c(rgba(0x262628ff)),
         }
     }
 }

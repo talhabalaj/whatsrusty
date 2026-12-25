@@ -10,6 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use wa_backend::{ChatMessage, FileKind, MessageBody};
 
+use crate::chrome::Pressable as _;
 use crate::download::Fetch;
 use crate::format::transcript_time;
 use crate::icons::{Glyph, glyph};
@@ -249,7 +250,7 @@ fn row_frame(id: String, theme: &Theme) -> Stateful<Div> {
         .items_center()
         .gap(px(12.))
         .cursor_pointer()
-        .hover(|s| s.bg(theme.search_bg))
+        .pressable(theme.search_bg)
 }
 
 fn icon_box(icon: Glyph, theme: &Theme) -> Div {
@@ -511,7 +512,7 @@ impl Render for Gallery {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme.search_bg))
+                    .pressable(theme.search_bg)
                     .child(glyph(Glyph::Close, 12., theme.text_secondary)),
             );
         root.flex().flex_col().child(header).child(grid.flex_1().pb(px(PAD))).into_any_element()

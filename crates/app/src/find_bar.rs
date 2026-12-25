@@ -6,6 +6,7 @@ use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::chrome::Pressable as _;
 use crate::icons::{Glyph, glyph};
 use crate::theme::Theme;
 
@@ -78,7 +79,7 @@ impl Render for FindBar {
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(can_step, |d| d.cursor_pointer().hover(|s| s.bg(theme.search_bg)))
+                .when(can_step, |d| d.cursor_pointer().pressable(theme.search_bg))
                 .child(glyph(icon, 12., if can_step { theme.text } else { theme.text_secondary.opacity(0.5) }))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(ev())))
         };
@@ -90,7 +91,7 @@ impl Render for FindBar {
             .items_center()
             .gap(px(8.))
             .relative()
-            .child(crate::chrome::frosted(theme.bar_tint))
+            .child(crate::chrome::bar(theme.bar_tint))
             .border_b_1()
             .border_color(theme.separator)
             .capture_action(cx.listener(|_, _: &Escape, _, cx| {
@@ -134,7 +135,7 @@ impl Render for FindBar {
                     .text_size(px(13.))
                     .text_color(theme.accent)
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme.search_bg))
+                    .pressable(theme.search_bg)
                     .child("Done")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(FindEvent::Close))),
             )

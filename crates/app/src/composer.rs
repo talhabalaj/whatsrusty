@@ -10,6 +10,7 @@ use gpui_kit::*;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::chrome::Pressable as _;
 use crate::chrome::{round_button, surface};
 use crate::conversation::ChatBinding;
 use crate::icons::{Glyph, glyph};
@@ -694,7 +695,7 @@ impl Composer {
                 .py(px(4.))
                 .rounded(px(6.))
                 .when(selected, |d| d.bg(theme.accent))
-                .hover(|d| d.bg(theme.search_bg))
+                .pressable(theme.search_bg)
                 .child(div().text_size(px(18.)).child(s.emoji))
                 .child(
                     div()
@@ -738,7 +739,7 @@ impl Composer {
                 .py(px(4.))
                 .rounded(px(6.))
                 .when(selected, |d| d.bg(theme.accent))
-                .when(!selected, |d| d.hover(|d| d.bg(theme.search_bg)))
+                .when(!selected, |d| d.pressable(theme.search_bg))
                 .child(crate::avatar::avatar(&p.name, store.avatar_cached(&p.jid), 24., theme))
                 .child(
                     div()
@@ -780,7 +781,7 @@ impl Composer {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .hover(|d| d.bg(theme.search_bg))
+                        .pressable(theme.search_bg)
                         .cursor_pointer()
                         .map(|d| match &st.preview {
                             Some(p) => d.child(
@@ -900,7 +901,7 @@ impl Composer {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme.search_bg))
+                    .pressable(theme.search_bg)
                     .child(glyph(Glyph::Close, 11., theme.text_secondary))
                     .on_click(cx.listener(|this, _, _, cx| this.cancel_recording(cx))),
             )
@@ -1111,7 +1112,7 @@ fn field_bar(id: &'static str, icon: Glyph, title: String, detail: Div, theme: &
         .flex()
         .items_center()
         .justify_center()
-        .hover(|s| s.bg(theme.search_bg))
+        .pressable(theme.search_bg)
         .child(glyph(Glyph::Close, 11., theme.text_secondary));
     let bar = div()
         .flex()
@@ -1219,14 +1220,14 @@ impl Render for Composer {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover))
+                .pressable(hover)
         } else {
             round_button("attach", COMPOSER_HEIGHT, &theme)
         }
         .child(glyph(Glyph::Plus, 18., theme.text_secondary))
         .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)));
         let field = div().flex_1().min_w_0().flex().flex_col().rounded(px(17.));
-        // Without glass the field lets the frosted bar show through a little, like Messages'.
+        // Without glass the field lets the bar show through a little, like Messages'.
         let field = if glass_on { field } else { surface(field, &theme).bg(theme.surface_bg.opacity(0.55)) };
 
         div()
@@ -1250,7 +1251,7 @@ impl Render for Composer {
                 .size_full(),
             )
             .when(!glass_on, |d| {
-                d.child(crate::chrome::frosted(theme.bar_tint)).border_t_1().border_color(theme.separator)
+                d.child(crate::chrome::bar(theme.bar_tint)).border_t_1().border_color(theme.separator)
             })
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.on_key(ev, window, cx)))
             // ↑ is bound to the input's MoveUp action, which runs before key-down listeners.
@@ -1338,13 +1339,13 @@ impl Render for Composer {
                             .when(!send_ready, |d| {
                                 d.child(
                                     slot("stickers", SEND_INSET - edge + SEND_SIZE)
-                                        .hover(|d| d.bg(theme.search_bg))
+                                        .pressable(theme.search_bg)
                                         .child(glyph(Glyph::Sticker, 19., if sticker_panel { theme.accent } else { theme.text_secondary }))
                                         .on_click(cx.listener(|this, _, _, cx| this.toggle_sticker_panel(cx))),
                                 )
                                 .child(
                                     slot("record", SEND_INSET - edge)
-                                        .hover(|d| d.bg(theme.search_bg))
+                                        .pressable(theme.search_bg)
                                         .child(glyph(Glyph::Mic, 18., theme.text_secondary))
                                         .on_click(cx.listener(|this, _, _, cx| this.start_recording(cx))),
                                 )

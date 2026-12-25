@@ -30,7 +30,7 @@ pub fn is_available() -> bool {
     CONTROLLER.with(|c| c.get().is_some_and(Option::is_some))
 }
 
-fn check_for_updates() {
+pub fn check_for_updates() {
     CONTROLLER.with(|c| {
         if let Some(Some(controller)) = c.get() {
             let _: () = unsafe { msg_send![&**controller, checkForUpdates: std::ptr::null::<AnyObject>()] };
