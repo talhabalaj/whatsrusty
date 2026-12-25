@@ -1,0 +1,28 @@
+name: Rust
+# The Mac is paid by the minute: once per change (pull requests, not again on main), and not
+# for documentation or the website. A release tests the tagged commit itself.
+on:
+  pull_request:
+    paths-ignore: ['**/*.md', 'docs/**', 'site/**', '.github/workflows/site-deploy.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rust:
+    runs-on: namespace-profile-mac
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: |
+          toolchain="$(cat packaging/rust-toolchain)"
+          rustup toolchain install "$toolchain" --profile minimal --component clippy --target aarch64-apple-darwin
+          rustup default "$toolchain"
+          rustc --version
+      # gpui compiles its Metal shaders at build time; newer Xcode ships the compiler separately.
+      - run: xcrun -f metal >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+      - run: cargo build --locked --workspace
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace

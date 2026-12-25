@@ -11,7 +11,8 @@ Pushing a `vX.Y.Z` tag releases the app. A GitHub-hosted macOS runner builds the
 - `packaging/release.sh`: archive → Developer ID export → verify → notarize + staple app → ZIP + DMG → notarize + staple DMG. Verification covers the Developer ID authority, team, hardened runtime and timestamp (including Sparkle's helpers), arm64, bundle id, Sparkle feed settings, `audio-input` present and no sandbox or `get-task-allow`.
 - `packaging/publish.sh vX.Y.Z [--dry-run]`: builds the tagged commit in a clean worktree with `MARKETING_VERSION` from the tag and the next build number, runs `release.sh`, Sparkle-signs the ZIP and `appcast.xml`, writes `manifest.json` (with the notarization submission ID and who built it) and publishes.
 - Worker `whatsrusty-site`, custom domain `whatsrusty.apps.balaj.me`, backed by GitHub release assets (no R2).
-- `.github/workflows/ci.yml`: on macOS, `cargo build`, `cargo clippy -D warnings` and `cargo test`. On Linux, the release-tooling tests, the website tests/types/build and script syntax checks.
+- `.github/workflows/rust.yml`: on a Namespace Mac (profile `mac`, paid by the minute), `cargo build`, `cargo clippy -D warnings` and `cargo test`. Runs on pull requests that change more than documentation or the website, not again on `main`; Actions → Rust → Run workflow starts it by hand.
+- `.github/workflows/ci.yml`: on Linux, the release-tooling tests, the website tests/types/build and script syntax checks.
 - `.github/workflows/release.yml`: on a `v*` tag, `cargo test`, then `publish.sh` with the signing certificate in a temporary keychain. `workflow_dispatch` runs it as a dry run by default (tag name + ref to build), which builds, notarizes and signs but publishes nothing; the signed files are kept as a run artifact.
 - `.github/workflows/site-deploy.yml`: deploys `site/` on pushes to `main` once `CLOUDFLARE_CI_ENABLED=true`.
 
