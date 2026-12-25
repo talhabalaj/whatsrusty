@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   rust:
-    runs-on: namespace-profile-mac
+    runs-on: nscloud-macos-goldengate-arm64-4x7
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
