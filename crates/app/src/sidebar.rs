@@ -4,6 +4,7 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use crate::chrome::Pressable as _;
 use crate::native_menu::Item;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::*;
@@ -647,8 +648,8 @@ impl Sidebar {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover(|s| s.bg(theme.search_bg))
-            .tooltip(|window, cx| Tooltip::new("New Message").build(window, cx))
+            .pressable(theme.search_bg)
+            .tooltip(|window, cx| Tooltip::new("New Message").action(&NewMessage, None).build(window, cx))
             .on_click(cx.listener(|this, _, window, cx| {
                 let just_closed = this.new_chat_closed_at.is_some_and(|t| t.elapsed() < Duration::from_millis(300));
                 match this.new_chat.take() {
@@ -743,7 +744,7 @@ impl Sidebar {
             .pr(px(12.))
             .rounded(px(8.))
             .cursor_pointer()
-            .hover(|s| s.bg(theme.search_bg))
+            .pressable(theme.search_bg)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.starred_view = true;
                 cx.notify();
@@ -813,7 +814,7 @@ impl Sidebar {
             .px(px(14.))
             .rounded(px(8.))
             .cursor_pointer()
-            .hover(|s| s.bg(theme.search_bg))
+            .pressable(theme.search_bg)
             .child(avatar(&chat_name, photo, 44., theme))
             .child(
                 div()
@@ -863,7 +864,7 @@ impl Sidebar {
             .pr(px(12.))
             .rounded(px(8.))
             .cursor_pointer()
-            .hover(|s| s.bg(theme.search_bg))
+            .pressable(theme.search_bg)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.archived_view = true;
                 cx.notify();
@@ -988,7 +989,7 @@ impl Sidebar {
             let focused = self.list_focused && self.cursor == Some(Target::Pin(chat.jid.clone()));
             pinned_tile(chat, state.avatar_cached(&chat.jid), selected, focused, pin_count, theme, self.store.clone())
         });
-        Some(div().px(px(10.)).pb(px(6.)).flex().children(tiles).into_any_element())
+        Some(div().w_full().px(px(10.)).pb(px(6.)).flex().children(tiles).into_any_element())
     }
 }
 
@@ -997,6 +998,7 @@ impl Render for Sidebar {
         let theme = Theme::for_window(window);
         self.sync_rows(cx);
         let error = self.store.read(cx).last_error.clone();
+        let notifications_off = self.store.read(cx).notifications_off;
         let glass_on = crate::glass::enabled(window);
         self.list_focused = self.list_focus.is_focused(window);
         self.glass_on = glass_on;
@@ -1058,7 +1060,10 @@ impl Render for Sidebar {
             // With glass the glass edge is the divider, like a native sidebar.
             .when(!glass_on, |d| d.bg(theme.sidebar_bg).border_r_1().border_color(theme.sidebar_border))
             .map(|d| if glass_on { d.child(list).child(top_fade(&theme)).child(top) } else { d.child(top).child(list) })
-            .when_some(error, |d, e| d.child(error_toast(e, &theme, self.store.clone())))
+            .map(|d| match error {
+                Some(e) => d.child(error_toast(e, &theme, self.store.clone())),
+                None => d.when(notifications_off, |d| d.child(notifications_off_note(&theme))),
+            })
             .when_some(self.new_chat.as_ref().map(|(p, _)| p.clone()), |d, picker| {
                 d.child(deferred(div().absolute().top(px(46.)).left(px(8.)).right(px(8.)).child(picker)).with_priority(1))
             });
@@ -1075,9 +1080,30 @@ impl Render for Sidebar {
     }
 }
 
+/// Without this, messages just stop being announced and nothing says why.
+fn notifications_off_note(theme: &Theme) -> impl IntoElement {
+    note("notifications-off", theme)
+        .cursor_pointer()
+        .on_click(|_, _, cx| crate::settings::open_system_notifications(cx))
+        .child("Notifications are off")
+        .child(div().text_size(px(11.)).text_color(theme.text_secondary).child("Turn them on in System Settings…"))
+}
+
 fn error_toast(text: String, theme: &Theme, store: Entity<Store>) -> impl IntoElement {
+    note("sidebar-error", theme)
+        .on_click(move |_, _, cx| {
+            store.update(cx, |s, cx| {
+                s.last_error = None;
+                cx.notify();
+            })
+        })
+        .child(text)
+}
+
+/// A card over the bottom of the sidebar.
+fn note(id: &'static str, theme: &Theme) -> Stateful<Div> {
     div()
-        .id("sidebar-error")
+        .id(id)
         .absolute()
         .occlude()
         .bottom(px(12.))
@@ -1092,13 +1118,6 @@ fn error_toast(text: String, theme: &Theme, store: Entity<Store>) -> impl IntoEl
         .shadow_md()
         .text_size(px(12.))
         .text_color(theme.text)
-        .on_click(move |_, _, cx| {
-            store.update(cx, |s, cx| {
-                s.last_error = None;
-                cx.notify();
-            })
-        })
-        .child(text)
 }
 
 /// Right-click menu of a chat (row or pinned tile): a native menu.
@@ -1190,10 +1209,12 @@ fn pinned_tile(
         .rounded(px(10.))
         .relative()
         .when(focused, |d| d.child(div().absolute().inset_0().rounded(px(10.)).border_2().border_color(theme.accent)))
-        .on_click(move |_, _, cx| {
-            let jid = jid.clone();
-            click_store.update(cx, |s, cx| s.select(jid, cx));
+        // On the press, like Messages; the click is for assistive technology's.
+        .on_mouse_down(MouseButton::Left, {
+            let (jid, store) = (jid.clone(), click_store.clone());
+            move |_, _, cx| store.update(cx, |s, cx| s.select(jid.clone(), cx))
         })
+        .on_click(move |_, _, cx| click_store.update(cx, |s, cx| s.select(jid.clone(), cx)))
         .child(
             div()
                 .relative()
@@ -1269,10 +1290,12 @@ fn chat_row(
         .pr(px(10.))
         .rounded(px(8.))
         .when(selected, |d| d.bg(theme.row_selected))
-        .on_click(move |_, _, cx| {
-            let jid = jid.clone();
-            click_store.update(cx, |s, cx| s.select(jid, cx));
+        // On the press, like Messages; the click is for assistive technology's.
+        .on_mouse_down(MouseButton::Left, {
+            let (jid, store) = (jid.clone(), click_store.clone());
+            move |_, _, cx| store.update(cx, |s, cx| s.select(jid.clone(), cx))
         })
+        .on_click(move |_, _, cx| click_store.update(cx, |s, cx| s.select(jid.clone(), cx)))
         // Unread indicator lives in the left gutter, like Messages.
         .child(
             div()

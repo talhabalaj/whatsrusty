@@ -195,7 +195,7 @@ struct Shared {
     /// The sticker list may have changed (debounced, sent if the UI asked for it).
     stickers_dirty: Notify,
     preview_slots: Semaphore,
-    /// The app is in front (`Command::SetActive`): online to WhatsApp only then.
+    /// The app is being used (`Command::SetActive`): online to WhatsApp only then.
     active: AtomicBool,
 }
 
@@ -709,6 +709,8 @@ struct Session {
     presence_subscribed: Mutex<HashSet<String>>,
     /// Notifications for messages from the offline queue, shown per chat when it's drained.
     offline_notes: Mutex<Vec<Notification>>,
+    /// Held while telling WhatsApp our presence, so the last one sent is the latest.
+    presence_order: tokio::sync::Mutex<()>,
 }
 
 /// The fields of an [`Event::Notify`].
@@ -756,6 +758,7 @@ impl EventHandler for Forwarder {
             EventKind::OfflineSyncCompleted,
             EventKind::ContactUpdate,
             EventKind::PushNameUpdate,
+            EventKind::SelfPushNameUpdated,
             EventKind::PinUpdate,
             EventKind::DeleteMessageForMeUpdate,
             EventKind::MuteUpdate,
@@ -821,6 +824,7 @@ async fn run_session(shared: &Arc<Shared>, cmd_rx: &flume::Receiver<Command>) ->
         side_tasks: Mutex::new(Vec::new()),
         presence_subscribed: Mutex::new(HashSet::new()),
         offline_notes: Mutex::new(Vec::new()),
+        presence_order: tokio::sync::Mutex::new(()),
     });
     let (session_cmd_tx, session_cmd_rx) = mpsc::unbounded_channel();
     let tasks = [
@@ -965,8 +969,11 @@ impl Session {
         }
     }
 
-    /// Online while the app is in front, offline otherwise (see `Command::SetActive`).
+    /// Online while the app is being used, offline otherwise (see `Command::SetActive`).
+    /// Ours is the only presence sent: the vendored library's automatic "available" is
+    /// patched out, as each one made WhatsApp stop notifying the phone.
     async fn apply_presence(&self) {
+        let _in_order = self.presence_order.lock().await;
         let presence = self.client.presence();
         let active = self.shared.active.load(Ordering::Relaxed);
         let result = if active { presence.set_available().await } else { presence.set_unavailable().await };
@@ -976,16 +983,6 @@ impl Session {
             Ok(()) => log::info!("presence: {}", if active { "online" } else { "offline" }),
             Err(e) => log::warn!("presence ({}): {e:?}", if active { "online" } else { "offline" }),
         }
-    }
-
-    /// The library sends "available" by itself after connecting (and after its offline
-    /// catch-up): re-apply ours once that's out.
-    fn correct_presence_soon(self: &Arc<Self>) {
-        let session = self.clone();
-        self.track(tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            session.apply_presence().await;
-        }));
     }
 
     /// Hold back a notification from the offline queue until it's drained (or
@@ -1125,20 +1122,12 @@ impl Session {
                 // Read receipts that couldn't be sent before.
                 let session = self.clone();
                 self.track(tokio::spawn(async move { send_receipts(&session.shared, &session, None).await }));
-                // The library has just said "available": take it back right away while
-                // away, as a wake in the background may not last the 3 s.
-                if !shared.active.load(Ordering::Relaxed) {
-                    let session = self.clone();
-                    self.track(tokio::spawn(async move { session.apply_presence().await }));
-                }
-                self.correct_presence_soon();
+                let session = self.clone();
+                self.track(tokio::spawn(async move { session.apply_presence().await }));
             }
-            // The library goes online after a connect's offline catch-up: undo that if the
-            // app isn't in front.
-            E::OfflineSyncCompleted(_) => {
-                self.correct_presence_soon();
-                self.flush_offline_notes();
-            }
+            // A new link learns its profile name only now, and presence can't be sent without.
+            E::SelfPushNameUpdated(_) => self.apply_presence().await,
+            E::OfflineSyncCompleted(_) => self.flush_offline_notes(),
             E::Disconnected(d) => {
                 shared.emit(Event::Connection(ConnectionState::Disconnected { reason: d.reason.to_string() }));
             }

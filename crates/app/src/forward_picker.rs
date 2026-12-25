@@ -5,6 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use wa_backend::ChatMessage;
 
+use crate::chrome::Pressable as _;
 use crate::avatar::avatar;
 use crate::chrome::surface;
 use crate::state::Store;
@@ -85,7 +86,7 @@ impl Render for ForwardPicker {
                     .items_center()
                     .gap(px(10.))
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme.search_bg))
+                    .pressable(theme.search_bg)
                     .child(avatar(&name, photo, 30., &theme))
                     .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).text_color(theme.text).child(name.clone()))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(ForwardEvent::Picked(jid.clone(), name.clone()))))

@@ -494,8 +494,8 @@ pub enum Command {
     FetchAvatar { jid: String },
     MarkRead { chat_jid: String },
     SetTyping { chat_jid: String, typing: bool },
-    /// Whether the app is in front. WhatsApp keeps the phone's notifications quiet while
-    /// a linked device is online, so it's only online then, like WhatsApp Web. `done`
+    /// Whether the app is being used. WhatsApp keeps the phone's notifications quiet while
+    /// a linked device is online, so it's only online then. `done`
     /// hears once WhatsApp has been told (or there's no connection to tell).
     SetActive { active: bool, done: Option<flume::Sender<()>> },
     Logout,

@@ -203,13 +203,20 @@ pub struct Store {
     /// A window of ours is in front. WhatsApp keeps the phone's notifications quiet while
     /// we're online, so we are only then, and not while the Mac sleeps or is locked.
     app_active: bool,
-    /// The Mac is asleep, its screens are off or the session is locked (see `power`).
+    /// Nobody is using the app: no input to it for a while, or `mac_away`. Nothing is
+    /// marked read then, which would also clear it from the phone.
     away: bool,
+    /// The Mac is asleep, its screens are off or the session is locked (see `power`).
+    mac_away: bool,
+    /// macOS doesn't let us show notifications (see `dock`).
+    pub notifications_off: bool,
     /// What the backend was last told (`Command::SetActive`).
     presence_sent: bool,
     /// Going inactive waits a moment (moving between our own windows passes through it).
     _inactive_after: Option<gpui_kit::Task<()>>,
     pub main_window: Option<AnyWindowHandle>,
+    /// It has been asked for and isn't there yet.
+    pub main_window_opening: bool,
     /// Chats popped out into mini windows.
     pub popped: HashMap<String, Popped>,
 }
@@ -288,9 +295,12 @@ impl Store {
             drafts: HashMap::new(),
             app_active: false,
             away: false,
+            mac_away: false,
+            notifications_off: false,
             presence_sent: false,
             _inactive_after: None,
             main_window: None,
+            main_window_opening: false,
             popped: HashMap::new(),
         }
     }
@@ -527,7 +537,7 @@ impl Store {
                 let mini_visible = self.popped.get(&chat_jid).is_some_and(|p| visible(p.window, cx));
                 // Archived chats stay quiet, like WhatsApp's "Keep chats archived".
                 let archived = self.chats.iter().any(|c| c.jid == chat_jid && c.archived);
-                let show = !shown_in_main && !mini_visible && !archived;
+                let show = (self.mac_away || !shown_in_main && !mini_visible) && !archived;
                 log::info!(
                     "notify {message_id} in {chat_jid}: show={show} (in main={shown_in_main} mini={mini_visible} archived={archived})"
                 );
@@ -562,7 +572,7 @@ impl Store {
             return;
         }
         self.ensure_loaded(&jid);
-        if self.main_active(cx) && self.chats.iter().any(|c| c.jid == jid && c.unread_count > 0) {
+        if self.main_active(cx) && !self.away && self.chats.iter().any(|c| c.jid == jid && c.unread_count > 0) {
             self.send(Command::MarkRead { chat_jid: jid.clone() });
         }
         if self.selected.as_deref() != Some(jid.as_str()) {
@@ -610,6 +620,10 @@ impl Store {
     /// `chat` is in front of the user: selected in the active main window, or in the key
     /// mini window showing its newest messages.
     pub fn chat_on_screen(&self, chat: &str, cx: &App) -> bool {
+        !self.away && self.chat_in_front(chat, cx)
+    }
+
+    fn chat_in_front(&self, chat: &str, cx: &App) -> bool {
         (self.selected.as_deref() == Some(chat) && self.main_active(cx))
             || self.popped.get(chat).is_some_and(|p| p.at_latest && cx.active_window() == Some(p.window))
     }
@@ -672,6 +686,7 @@ impl Store {
     /// The window became active: acknowledge the conversation on screen.
     pub fn mark_selected_read(&self) {
         if let Some(jid) = &self.selected
+            && !self.away
             && self.chats.iter().any(|c| &c.jid == jid && c.unread_count > 0)
         {
             self.send(Command::MarkRead { chat_jid: jid.clone() });
@@ -1290,6 +1305,7 @@ impl Store {
     /// One of our windows was activated or deactivated: online while one is in front.
     pub fn window_activation_changed(&mut self, active: bool, cx: &mut Context<Self>) {
         if active {
+            crate::power::used();
             self._inactive_after = None;
             self.app_active = true;
             self.sync_presence();
@@ -1309,15 +1325,27 @@ impl Store {
         }));
     }
 
-    /// The Mac went to sleep, locked or sat untouched (`true`), or the user is back. Going
-    /// away is also sent straight to the backend by `power`, before the Mac sleeps.
-    pub fn set_away(&mut self, away: bool) {
+    /// The app isn't being used (`away`), maybe because nobody is at the Mac (`mac_away`),
+    /// or the user is back. Going away is also sent straight to the backend by `power`,
+    /// before the Mac sleeps.
+    pub fn set_away(&mut self, away: bool, mac_away: bool, cx: &mut Context<Self>) {
+        let back = self.away && !away;
         self.away = away;
+        self.mac_away = mac_away;
         self.sync_presence();
+        // Back in front of a chat: what came meanwhile is read now.
+        if back {
+            let seen = self.chats.iter().filter(|c| c.unread_count > 0 && self.chat_on_screen(&c.jid, cx));
+            for jid in seen.map(|c| c.jid.clone()).collect::<Vec<_>>() {
+                self.send(Command::MarkRead { chat_jid: jid });
+            }
+        }
     }
 
-    fn sync_presence(&mut self) {
-        let want = self.app_active && !self.away;
+    /// Tell the backend whether we're online, if that changed (also after the setting did).
+    pub fn sync_presence(&mut self) {
+        let phone = crate::settings::get().phone;
+        let want = online(self.app_active, self.away, phone);
         if want != self.presence_sent {
             self.presence_sent = want;
             self.send(Command::SetActive { active: want, done: None });
@@ -1596,6 +1624,11 @@ fn load_image(path: &Path, max_px: Option<u32>) -> Option<Arc<Image>> {
     }))
 }
 
+/// Whether WhatsApp hears that we're online. The phone gets no notifications while we are.
+fn online(app_active: bool, away: bool, phone: crate::settings::Phone) -> bool {
+    app_active && !away && phone == crate::settings::Phone::WhenNotUsing
+}
+
 /// A notification's tag: the chat, then the message (JIDs never contain `#`).
 fn notification_tag(chat_jid: &str, message_id: &str) -> String {
     format!("{chat_jid}#{message_id}")
@@ -1629,6 +1662,15 @@ mod tests {
         assert_eq!(notification_chat(&tag), "120363000000000001@g.us");
         // Tags from before they carried the message.
         assert_eq!(notification_chat("923001234567@s.whatsapp.net"), "923001234567@s.whatsapp.net");
+    }
+
+    #[test]
+    fn online_only_while_the_app_is_used() {
+        use crate::settings::Phone;
+        assert!(online(true, false, Phone::WhenNotUsing));
+        assert!(!online(true, true, Phone::WhenNotUsing));
+        assert!(!online(false, false, Phone::WhenNotUsing));
+        assert!(!online(true, false, Phone::Always));
     }
 
     #[test]

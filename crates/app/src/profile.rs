@@ -6,6 +6,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use wa_backend::{ChatSummary, MessageBody, Profile};
 
+use crate::chrome::Pressable as _;
 use crate::avatar::avatar;
 use crate::download::Fetch;
 use crate::icons::{Glyph, glyph};
@@ -147,7 +148,7 @@ pub fn panel(jid: &str, store: &Entity<Store>, glass_on: bool, theme: &Theme, cx
                         .flex()
                         .items_center()
                         .justify_center()
-                        .hover(|st| st.bg(theme.search_bg))
+                        .pressable(theme.search_bg)
                         .child(glyph(Glyph::Close, 12., theme.text_secondary))
                         .into_any_element()
                 }

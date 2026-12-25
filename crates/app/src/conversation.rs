@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use crate::chrome::Pressable as _;
 use crate::download::Fetch;
 use wa_backend::{ChatMessage, DeliveryStatus, GroupRead, ImageMedia, MediaState, MessageBody, QuotedMessage, VoiceMedia};
 
@@ -19,7 +20,7 @@ use crate::glass;
 use crate::find_bar::{FIND_BAR_HEIGHT, FindBar, FindEvent, match_ranges};
 use crate::forward_picker::{ForwardEvent, ForwardPicker};
 use crate::format::{short_time, transcript_time};
-use crate::chrome::{frosted, surface};
+use crate::chrome::surface;
 use crate::icons::{Glyph, glyph};
 use crate::state::{Change, MessageAction, Store, StoreEvent};
 use crate::theme::Theme;
@@ -522,12 +523,12 @@ impl Conversation {
             .items_center()
             .gap(px(10.))
             .relative()
-            // A floating glass capsule under the header's; without glass, a frosted strip.
+            // A floating glass capsule under the header's; without glass, a strip.
             .map(|d| {
                 if glass_on {
                     d.rounded(px(PIN_BAR_HEIGHT / 2.)).pl(px(18.))
                 } else {
-                    d.child(crate::chrome::frosted(theme.bar_tint)).border_b_1().border_color(theme.separator)
+                    d.child(crate::chrome::bar(theme.bar_tint)).border_b_1().border_color(theme.separator)
                 }
             })
             .cursor_pointer()
@@ -557,7 +558,7 @@ impl Conversation {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .hover(|s| s.bg(theme.search_bg))
+                    .pressable(theme.search_bg)
                     .child(glyph(Glyph::More, 14., theme.text_secondary))
                     .on_click(move |ev, window, cx| {
                         cx.stop_propagation();
@@ -906,7 +907,7 @@ impl Conversation {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .hover(|s| s.bg(theme.search_bg))
+                .pressable(theme.search_bg)
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
                 .child(glyph(icon, 15., theme.text_secondary))
         };
@@ -936,7 +937,7 @@ impl Conversation {
             .right_0()
             // Over the transcript: clicks stop here (scrolling goes through).
             .block_mouse_except_scroll()
-            .child(frosted(theme.bar_tint))
+            .child(crate::chrome::bar(theme.bar_tint))
             .border_b_1()
             .border_color(theme.separator)
             .flex()
@@ -1201,7 +1202,7 @@ impl Conversation {
                 .justify_center()
                 .opacity(0.)
                 .group_hover(group.clone(), |s| s.opacity(1.))
-                .hover(|s| s.bg(theme.search_bg))
+                .pressable(theme.search_bg)
                 .child(glyph(icon, 14., theme.text_secondary))
         };
         let reply_target = m.clone();
@@ -1508,7 +1509,7 @@ impl Conversation {
                     .justify_center()
                     .text_size(px(19.))
                     .when(picked, |d| d.bg(theme.accent.opacity(0.35)))
-                    .hover(|s| s.bg(theme.search_bg))
+                    .pressable(theme.search_bg)
                     .child(*emoji)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.store.update(cx, |s, _| s.react(&target, emoji));
@@ -1525,7 +1526,7 @@ impl Conversation {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .hover(|s| s.bg(theme.search_bg))
+                    .pressable(theme.search_bg)
                     .child(glyph(Glyph::Reply, 15., theme.text_secondary))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let target = target.clone();
@@ -1544,7 +1545,7 @@ impl Conversation {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .hover(|s| s.bg(theme.search_bg))
+                        .pressable(theme.search_bg)
                         .child(glyph(Glyph::Pencil, 15., theme.text_secondary))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.close_menu(cx);
@@ -1875,14 +1876,16 @@ impl Conversation {
             let (store, chat, id) = (self.store.clone(), m.chat_jid.clone(), m.id.clone());
             cx.defer(move |cx| store.update(cx, |s, _| s.request_media(&chat, &id)));
         }
+        // The frame's inside, not the photo's own ratio: that would win otherwise, and the photo
+        // would run past the frame and lose its bottom corners.
+        let photo = |src: ImageSource| {
+            let (w, h) = (w - 2., h - 2.);
+            img(src).w(px(w)).h(px(h)).aspect_ratio(w / h).rounded(px(BUBBLE_RADIUS - 1.)).object_fit(ObjectFit::Cover)
+        };
         let picture: AnyElement = match (&media.path, self.thumbs.get(&m.id)) {
-            (Some(path), _) => {
-                img(path.clone()).size_full().rounded(px(BUBBLE_RADIUS)).object_fit(ObjectFit::Cover).into_any_element()
-            }
-            (None, Some(thumb)) => {
-                img(thumb.clone()).size_full().rounded(px(BUBBLE_RADIUS)).object_fit(ObjectFit::Cover).into_any_element()
-            }
-            (None, None) => div().size_full().bg(theme.bubble_in).into_any_element(),
+            (Some(path), _) => photo(path.clone().into()).into_any_element(),
+            (None, Some(thumb)) => photo(thumb.clone().into()).into_any_element(),
+            (None, None) => div().size_full().rounded(px(BUBBLE_RADIUS)).bg(theme.bubble_in).into_any_element(),
         };
         let (path, store, mini, id) = (media.path.clone(), self.store.clone(), self.binding.fixed().map(String::from), m.id.clone());
         let fetch = Fetch::of(media.path.is_some(), media.state, self.store.read(cx).download_progress(&m.chat_jid, &id));
@@ -1896,9 +1899,11 @@ impl Conversation {
             .overflow_hidden()
             .border_1()
             .border_color(theme.separator)
+            // Shows while the picture is read and decoded.
+            .bg(theme.bubble_in)
             .cursor_pointer()
             .child(picture)
-            .when(!fetch.ready(), |d| d.child(crate::download::not_downloaded(fetch, 44.)))
+            .when(!fetch.ready(), |d| d.child(crate::download::not_downloaded(fetch, 44.).rounded(px(BUBBLE_RADIUS))))
             .on_click(move |_, _, cx| match path.clone() {
                 Some(path) => store.update(cx, |s, cx| s.open_lightbox_in(path, Some(id.clone()), mini.clone(), cx)),
                 None if fetch == Fetch::Failed => store.update(cx, |s, _| s.request_media(&chat, &id)),
@@ -2332,7 +2337,7 @@ fn scroll_button(unseen: usize, bottom: f32, glass_on: bool, theme: &Theme, cx: 
         .justify_center()
         .gap(px(6.))
         .cursor_pointer()
-        .hover(move |s| s.bg(hover))
+        .pressable(hover)
         .child(glyph(Glyph::ArrowDown, 15., arrow))
         .when_some(label, |d, label| {
             d.child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.text).child(label))

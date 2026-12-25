@@ -5,6 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use wa_backend::{ChatMessage, DeliveryStatus, MessageBody, MessageReceipt, Timestamp};
 
+use crate::chrome::Pressable as _;
 use crate::avatar::avatar;
 use crate::format::transcript_time;
 use crate::icons::{Glyph, glyph};
@@ -202,7 +203,7 @@ pub fn panel(chat_jid: &str, id: &str, store: &Entity<Store>, glass_on: bool, th
                             .flex()
                             .items_center()
                             .justify_center()
-                            .hover(|st| st.bg(theme.search_bg))
+                            .pressable(theme.search_bg)
                             .child(glyph(Glyph::Close, 12., theme.text_secondary))
                             .into_any_element()
                     }

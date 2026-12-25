@@ -3,7 +3,7 @@
 A native macOS WhatsApp client in Rust with an iMessage-style UI. Website and downloads:
 [whatsrusty.apps.balaj.me](https://whatsrusty.apps.balaj.me).
 
-- **UI:** [GPUI](https://www.gpui.rs/) (Zed's GPU-accelerated UI framework) via [GPUI Kit](https://gpui-kit.com) 0.8.
+- **UI:** [GPUI](https://www.gpui.rs/) (Zed's GPU-accelerated UI framework) via [GPUI Kit](https://gpui-kit.com) 1.1.
 - **Protocol:** [whatsapp-rust](https://github.com/jlucaso1/whatsapp-rust) 0.7 (multi-device WhatsApp Web protocol, Signal E2EE).
 - **Local store:** SQLite for chats, messages and contacts (whatsapp-rust keeps only the session).
 - **Updates:** [Sparkle 2](https://sparkle-project.org) with an EdDSA-signed feed.
@@ -39,6 +39,19 @@ cargo run -p wa-backend --example cli
 # App bundle (notifications, Launch at Login and Sparkle need one)
 packaging/build-app.sh [--release]
 ```
+
+To test without anything appearing on screen, run hidden and drive the app over stdin (it
+quits when stdin closes):
+
+```sh
+cargo build -p whatsapp-gpui --features driver
+(sleep 3; echo "click 160 260"; sleep 2; echo "screenshot /tmp/chat.png"; sleep 1) |
+  WA_MOCK=1 WA_HIDDEN=1 GPUI_KIT_DRIVER=stdin target/debug/whatsapp-gpui
+```
+
+A hidden window draws only when asked, so photos and other downloads need a second `screenshot`
+a moment later. The pictures leave out Liquid Glass, which only the system draws. `WA_HIDDEN=edge` keeps a real
+window with 2 points on screen, for `screencapture -l<window id>`.
 
 Debug data lives in `~/Library/Application Support/WhatsRustyDev/`, release data in
 `~/Library/Application Support/WhatsRusty/`. Delete the folder to unlink and start fresh.

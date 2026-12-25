@@ -1,6 +1,8 @@
 //! Dock tile badge: unread messages outside muted and archived chats, like WhatsApp. Kept up to date
 //! while the window is closed (the app keeps running).
 
+use std::sync::LazyLock;
+
 use block2::RcBlock;
 use gpui_kit::{App, Entity};
 use objc2::MainThreadMarker;
@@ -14,8 +16,30 @@ use wa_backend::ChatSummary;
 
 use crate::state::Store;
 
+/// Whether macOS keeps our notifications from showing, from its callback threads.
+static STATUS: LazyLock<(flume::Sender<bool>, flume::Receiver<bool>)> = LazyLock::new(flume::unbounded);
+
 pub fn track(store: &Entity<Store>, cx: &mut App) {
     request_badge_permission();
+    let known = store.downgrade();
+    cx.spawn(async move |cx| {
+        while let Ok(off) = STATUS.1.recv_async().await {
+            let changed = known.update(cx, |s, cx| {
+                if s.notifications_off != off {
+                    s.notifications_off = off;
+                    cx.notify();
+                }
+            });
+            if changed.is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+    // Test hook: act as if notifications were denied.
+    if std::env::var_os("WA_DEBUG_NOTIFICATIONS_OFF").is_some() {
+        let _ = STATUS.0.send(true);
+    }
     let mut shown = None;
     cx.observe(store, move |store, cx| {
         let total = unread_total(&store.read(cx).chats);
@@ -53,20 +77,24 @@ fn request_badge_permission() {
             Some(e) => log::warn!("notification permission request failed: {}", e.localizedDescription()),
             None => log::info!("notification permission (badge) granted: {}", granted.as_bool()),
         }
-        log_badge_setting();
+        check_permission();
     });
     let options = UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound | UNAuthorizationOptions::Badge;
     UNUserNotificationCenter::currentNotificationCenter().requestAuthorizationWithOptions_completionHandler(options, &done);
 }
 
-/// Whether macOS will show the badge: System Settings → Notifications → WhatsRusty →
-/// "Badge application icon" can be off even with permission granted.
-fn log_badge_setting() {
+/// Ask macOS whether it shows our notifications, now and whenever the user comes back (they
+/// may have been to System Settings). The badge has a switch of its own there.
+pub fn check_permission() {
+    if NSBundle::mainBundle().bundleIdentifier().is_none() {
+        return;
+    }
     let done = RcBlock::new(|settings: std::ptr::NonNull<UNNotificationSettings>| {
         // SAFETY: a valid settings object for the callback's duration.
         let settings = unsafe { settings.as_ref() };
         let status = settings.authorizationStatus();
         let badge = settings.badgeSetting();
+        let _ = STATUS.0.send(status == UNAuthorizationStatus::Denied);
         let status = match status {
             UNAuthorizationStatus::Authorized => "authorized",
             UNAuthorizationStatus::Denied => "denied",
