@@ -37,6 +37,7 @@ mod text_replace;
 mod theme;
 mod updater;
 mod video_player;
+mod wa_link;
 
 use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -769,6 +770,12 @@ fn main() {
     let app = gpui_kit::application();
     let headless = hidden() && !at_edge();
     let app = if headless { app.with_windowing(WindowingRequest::Headless) } else { app };
+    // whatsapp:// links (the browser's "Open WhatsApp" on wa.me pages); the callback has no
+    // `App`, so they go through a channel. Ones from launching the app wait in it.
+    let (url_tx, url_rx) = flume::unbounded::<Vec<String>>();
+    app.on_open_urls(move |urls| {
+        let _ = url_tx.send(urls);
+    });
     // Dock icon click / launching the app again while it runs: the window may have been closed
     // (the app keeps running in the background, like Messages), so bring it back.
     app.on_reopen(|cx| {
@@ -834,6 +841,18 @@ fn main() {
             }
         });
         cx.set_global(MainStore(store.clone()));
+        cx.spawn(async move |cx| {
+            while let Ok(urls) = url_rx.recv_async().await {
+                cx.update(|cx| {
+                    for url in urls {
+                        if !wa_link::open(&url, cx) {
+                            log::warn!("can't open link {url}");
+                        }
+                    }
+                });
+            }
+        })
+        .detach();
         let quit_store = store.clone();
         cx.on_app_quit(move |cx| {
             // Let the backend flush, fail pending sends and close its databases before exit.

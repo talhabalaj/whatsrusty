@@ -196,6 +196,8 @@ pub struct Store {
     pub contacts: Vec<wa_backend::Contact>,
     /// Answers to phone-number checks: chat JID (`None` = not on WhatsApp) or the error.
     pub phone_lookups: HashMap<String, Result<Option<String>, String>>,
+    /// A wa.me link waiting for its number check (sent once connected).
+    pending_link: Option<crate::wa_link::WaLink>,
     /// The user closed the conversation (Mark as Unread on it): don't auto-select another.
     stay_deselected: bool,
     /// Unsent text and attachments per chat.
@@ -291,6 +293,7 @@ impl Store {
             requested: HashSet::new(),
             contacts: Vec::new(),
             phone_lookups: HashMap::new(),
+            pending_link: None,
             stay_deselected: false,
             drafts: HashMap::new(),
             app_active: false,
@@ -320,6 +323,11 @@ impl Store {
                     self.reset_account(cx);
                 }
                 self.connection = state;
+                if matches!(self.connection, ConnectionState::Connected { .. })
+                    && let Some(link) = &self.pending_link
+                {
+                    self.send(Command::LookupPhone { phone: format!("+{}", link.digits) });
+                }
             }
             Event::SyncProgress(p) => self.sync_progress = p,
             Event::Chats(chats) => {
@@ -554,6 +562,20 @@ impl Store {
             }
             Event::Contacts(list) => self.contacts = list,
             Event::PhoneLookup { phone, jid, error } => {
+                if self.pending_link.as_ref().is_some_and(|l| phone == format!("+{}", l.digits)) {
+                    let link = self.pending_link.take().unwrap();
+                    match (jid.clone(), error.clone()) {
+                        (Some(jid), _) => {
+                            if !link.text.is_empty() && !self.drafts.contains_key(&jid) {
+                                self.drafts.insert(jid.clone(), Draft { text: link.text, ..Default::default() });
+                                cx.emit(StoreEvent::DraftChanged { chat_jid: jid.clone() });
+                            }
+                            self.open_chat(jid, cx);
+                        }
+                        (None, Some(e)) => self.last_error = Some(e),
+                        (None, None) => self.last_error = Some(format!("+{} isn't on WhatsApp.", link.digits)),
+                    }
+                }
                 self.phone_lookups.insert(phone, error.map_or(Ok(jid), Err));
             }
             Event::SearchResults { chat_jid, query, hits } => {
@@ -1407,6 +1429,15 @@ impl Store {
     pub fn lookup_phone(&mut self, phone: &str, cx: &mut Context<Self>) {
         self.phone_lookups.remove(phone);
         self.send(Command::LookupPhone { phone: phone.to_string() });
+        cx.notify();
+    }
+
+    /// Open the chat a wa.me link points to, once its number is checked (after connecting).
+    pub fn open_wa_link(&mut self, link: crate::wa_link::WaLink, cx: &mut Context<Self>) {
+        if matches!(self.connection, ConnectionState::Connected { .. }) {
+            self.send(Command::LookupPhone { phone: format!("+{}", link.digits) });
+        }
+        self.pending_link = Some(link);
         cx.notify();
     }
 
