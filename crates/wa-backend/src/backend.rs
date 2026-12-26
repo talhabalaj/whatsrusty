@@ -760,6 +760,7 @@ impl EventHandler for Forwarder {
             EventKind::PushNameUpdate,
             EventKind::SelfPushNameUpdated,
             EventKind::PinUpdate,
+            EventKind::StarUpdate,
             EventKind::DeleteMessageForMeUpdate,
             EventKind::MuteUpdate,
             EventKind::ArchiveUpdate,
@@ -1158,19 +1159,29 @@ impl Session {
                 }
             }
             E::Receipt(r) => {
-                self.resolve_lid(&r.source.chat).await;
                 let chat = r.source.chat.to_non_ad_string();
+                if is_hidden_chat(&chat) {
+                    return;
+                }
+                self.resolve_lid(&r.source.chat).await;
+                let at = r.timestamp.timestamp();
+                // The library leaves `source.is_group` unset on receipts.
+                let is_group = is_group_jid(&chat);
                 let status = match r.r#type {
                     ReceiptType::Delivered => DeliveryStatus::Delivered,
                     ReceiptType::Read | ReceiptType::Played => DeliveryStatus::Read,
                     ReceiptType::ReadSelf | ReceiptType::PlayedSelf => {
                         // Read on another of our devices.
-                        shared.store(|s| s.clear_unread(&chat));
+                        shared.store(|s| s.read_elsewhere(&chat, &r.message_ids, at));
                         shared.mark_chats_dirty();
                         return;
                     }
                     _ => return,
                 };
+                // One of my own devices got a group message: no one else did.
+                if r.source.is_from_me || (is_group && shared.own().is_me(&r.source.sender.to_string())) {
+                    return;
+                }
                 let result = shared.store(|s| Ok((s.canonical(&chat)?, s.upgrade_status(&chat, &r.message_ids, status)?)));
                 if let Some((chat_jid, message_ids)) = &result
                     && !message_ids.is_empty()
@@ -1179,16 +1190,13 @@ impl Session {
                     shared.emit(Event::StatusChanged { chat_jid, message_ids, status });
                     shared.mark_chats_dirty();
                 }
-                if r.source.is_from_me {
-                    return;
-                }
                 // Who got or read it, and when, for its Info.
-                if r.source.is_group {
+                if is_group {
                     self.resolve_lid(&r.source.sender).await;
                 }
-                let member = if r.source.is_group { r.source.sender.to_non_ad_string() } else { chat.clone() };
+                let member = if is_group { r.source.sender.to_non_ad_string() } else { chat.clone() };
                 let played = matches!(r.r#type, ReceiptType::Played);
-                let at = r.timestamp.timestamp();
+                shared.store(|s| s.keep_early_receipts(&chat, &member, &r.message_ids, status, played, at));
                 if let Some(ids) = shared.store(|s| s.record_receipt(&chat, &member, &r.message_ids, status, played, at))
                     && !ids.is_empty()
                     && let Some((chat_jid, _)) = &result
@@ -1196,7 +1204,7 @@ impl Session {
                     shared.emit(Event::ReceiptsChanged { chat_jid: chat_jid.clone(), message_ids: ids });
                 }
                 // In a group, who read it: their picture moves down to it.
-                if r.source.is_group && status == DeliveryStatus::Read {
+                if is_group && status == DeliveryStatus::Read {
                     let sender = member;
                     if shared.store(|s| s.record_group_read(&chat, &sender, &r.message_ids)) == Some(true)
                         && let Some((chat_jid, _)) = result

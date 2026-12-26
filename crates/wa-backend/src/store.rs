@@ -271,6 +271,27 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (chat_jid, message_id)
     );
     "#,
+    // 16: receipts that arrived before their message (after a reconnect, messages are held
+    // back and stored in batches while receipts come right through), applied once it's
+    // stored. Such receipts used to be dropped, leaving my messages at "Sent": in a chat
+    // with one person, a message before one they've read counts as read, too.
+    r#"
+    CREATE TABLE early_receipts (
+        chat_jid   TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        -- Who got or read my message; '' when I read theirs on another device.
+        member_jid TEXT NOT NULL,
+        status     INTEGER NOT NULL,
+        played     INTEGER NOT NULL,
+        ts         INTEGER NOT NULL,
+        stored_at  INTEGER NOT NULL,
+        PRIMARY KEY (chat_jid, message_id, member_jid, status, played)
+    );
+    UPDATE messages SET status = 3 FROM
+        (SELECT chat_jid AS chat, MAX(ts) AS read_ts FROM messages
+         WHERE from_me = 1 AND status = 3 AND chat_jid NOT LIKE '%@g.us' GROUP BY chat_jid)
+    WHERE chat_jid = chat AND from_me = 1 AND status IN (1, 2) AND ts < read_ts;
+    "#,
 ];
 
 // `kind` column. Older builds show unknown kinds as `Unsupported { label: text }`.
@@ -1007,7 +1028,7 @@ impl Store {
                 "DELETE FROM chats; DELETE FROM messages; DELETE FROM contacts; DELETE FROM aliases;
                  DELETE FROM avatars; DELETE FROM pending_edits; DELETE FROM pending_receipts;
                  DELETE FROM reactions; DELETE FROM favorite_stickers; DELETE FROM removed_recent_stickers;
-                 DELETE FROM group_reads; DELETE FROM receipts; DELETE FROM pins;
+                 DELETE FROM group_reads; DELETE FROM receipts; DELETE FROM early_receipts; DELETE FROM pins;
                  DELETE FROM poll_secrets; DELETE FROM poll_votes; DELETE FROM stars;",
             )?;
         Ok(())
@@ -1205,6 +1226,18 @@ impl Store {
             params![lid, pn],
         )?;
         c.execute("DELETE FROM receipts WHERE chat_jid = ?1 OR member_jid = ?1", [lid])?;
+        c.execute("UPDATE OR REPLACE early_receipts SET chat_jid = ?2 WHERE chat_jid = ?1", params![lid, pn])?;
+        c.execute("UPDATE OR REPLACE early_receipts SET member_jid = ?2 WHERE member_jid = ?1", params![lid, pn])?;
+        let arrived: Vec<String> = c
+            .prepare(
+                "SELECT DISTINCT message_id FROM early_receipts e WHERE chat_jid = ?1
+                    AND EXISTS (SELECT 1 FROM messages m WHERE m.chat_jid = e.chat_jid AND m.id = e.message_id)",
+            )?
+            .query_map([pn], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for id in arrived {
+            self.apply_early_receipts(pn, &id)?;
+        }
         // Pins in the LID chat: the latest action wins.
         c.execute(
             "INSERT INTO pins (chat_jid, message_id, pinned, ts, expires_ts)
@@ -1402,6 +1435,9 @@ impl Store {
                 "UPDATE chats SET last_activity = MAX(last_activity, ?2), unread = unread + ?3 WHERE jid = ?1",
             )?
             .execute(params![chat, m.timestamp, bump])?;
+        if inserted {
+            self.apply_early_receipts(&chat, &m.id)?;
+        }
         Ok(inserted)
     }
 
@@ -1537,6 +1573,7 @@ impl Store {
     pub fn prune_pending_edits(&self, now: Timestamp) -> Result<()> {
         let cutoff = now - PENDING_EDIT_TTL_SECS;
         self.conn.execute("DELETE FROM pending_edits WHERE stored_at < ?1", [cutoff])?;
+        self.conn.execute("DELETE FROM early_receipts WHERE stored_at < ?1", [cutoff])?;
         self.conn.execute(
             "DELETE FROM reactions WHERE stored_at < ?1 AND NOT EXISTS
                 (SELECT 1 FROM messages m WHERE m.chat_jid = reactions.chat_jid AND m.id = reactions.target_id)",
@@ -2054,7 +2091,7 @@ impl Store {
     ) -> Result<Vec<String>> {
         let (chat, member) = (self.canonical(chat_jid)?, self.canonical(member)?);
         // A group's receipt that doesn't say which member.
-        if member == chat {
+        if member == chat && is_group_jid(&chat) {
             return Ok(Vec::new());
         }
         let read = (status == DeliveryStatus::Read).then_some(at);
@@ -2690,12 +2727,116 @@ impl Store {
             }
         }
         let Some((ts, rowid)) = newest else { return Ok(()) };
+        self.read_up_to(&chat, ts, rowid)
+    }
+
+    /// Everything in `chat` (canonical) up to the message at `ts` / `rowid` is read: only
+    /// newer messages still count as unread.
+    fn read_up_to(&self, chat: &str, ts: Timestamp, rowid: i64) -> Result<()> {
         self.conn.execute(
             "UPDATE chats SET unread = MIN(unread, (SELECT COUNT(*) FROM messages
                 WHERE chat_jid = ?1 AND from_me = 0 AND (ts > ?2 OR (ts = ?2 AND rowid > ?3))))
              WHERE jid = ?1",
             params![chat, ts, rowid],
         )?;
+        Ok(())
+    }
+
+    /// Messages `ids` were read on another of my devices, and so was everything before
+    /// them. Ones not stored yet count as read once they are.
+    pub fn read_elsewhere(&self, chat_jid: &str, ids: &[String], at: Timestamp) -> Result<()> {
+        let chat = self.canonical(chat_jid)?;
+        let mut newest: Option<(i64, i64)> = None;
+        for id in ids {
+            match self.message_position(&chat, id)? {
+                Some(p) => newest = newest.max(Some(p)),
+                None => self.keep_early_receipt(&chat, id, "", DeliveryStatus::Read, false, at)?,
+            }
+        }
+        if let Some((ts, rowid)) = newest {
+            self.read_up_to(&chat, ts, rowid)?;
+        }
+        self.set_marked_unread(&chat, false)
+    }
+
+    /// Keep `member`'s receipt for those of `ids` that aren't stored yet.
+    pub fn keep_early_receipts(
+        &self,
+        chat_jid: &str,
+        member: &str,
+        ids: &[String],
+        status: DeliveryStatus,
+        played: bool,
+        at: Timestamp,
+    ) -> Result<()> {
+        let (chat, member) = (self.canonical(chat_jid)?, self.canonical(member)?);
+        for id in ids {
+            if self.message_position(&chat, id)?.is_none() {
+                self.keep_early_receipt(&chat, id, &member, status, played, at)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// (`ts`, `rowid`) of a stored message; `chat` is canonical.
+    fn message_position(&self, chat: &str, id: &str) -> Result<Option<(i64, i64)>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT ts, rowid FROM messages WHERE chat_jid = ?1 AND id = ?2")?
+            .query_row(params![chat, id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?)
+    }
+
+    fn keep_early_receipt(
+        &self,
+        chat: &str,
+        id: &str,
+        member: &str,
+        status: DeliveryStatus,
+        played: bool,
+        at: Timestamp,
+    ) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "INSERT OR IGNORE INTO early_receipts (chat_jid, message_id, member_jid, status, played, ts, stored_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?
+            .execute(params![chat, id, member, status_to_i64(status), played, at, crate::backend::now_secs()])?;
+        Ok(())
+    }
+
+    /// Apply the receipts that arrived before message `id` of `chat` (canonical) did.
+    fn apply_early_receipts(&self, chat: &str, id: &str) -> Result<()> {
+        type Early = (String, i64, bool, Timestamp);
+        let early: Vec<Early> = self
+            .conn
+            .prepare_cached(
+                "SELECT member_jid, status, played, ts FROM early_receipts
+                 WHERE chat_jid = ?1 AND message_id = ?2 ORDER BY status, ts",
+            )?
+            .query_map(params![chat, id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        if early.is_empty() {
+            return Ok(());
+        }
+        let ids = [id.to_owned()];
+        for (member, status, played, at) in early {
+            if member.is_empty() {
+                if let Some((ts, rowid)) = self.message_position(chat, id)? {
+                    self.read_up_to(chat, ts, rowid)?;
+                }
+                continue;
+            }
+            let status = status_from_i64(status);
+            self.upgrade_status(chat, &ids, status)?;
+            self.record_receipt(chat, &member, &ids, status, played, at)?;
+            if status == DeliveryStatus::Read && is_group_jid(chat) {
+                self.record_group_read(chat, &member, &ids)?;
+            }
+        }
+        self.conn
+            .prepare_cached("DELETE FROM early_receipts WHERE chat_jid = ?1 AND message_id = ?2")?
+            .execute(params![chat, id])?;
         Ok(())
     }
 
@@ -2899,6 +3040,73 @@ mod tests {
         // Learning the LID's number folds it in.
         s.add_alias(BOB_LID, BOB).unwrap();
         assert!(times(&s).contains(&(BOB.to_string(), Some(100), Some(200))));
+    }
+
+    /// After a reconnect, receipts come before the messages they're about.
+    #[test]
+    fn receipts_can_come_before_their_message() {
+        let s = store();
+        let ids = |v: &[&str]| v.iter().map(|i| i.to_string()).collect::<Vec<_>>();
+        // Bob's number becomes known only after his receipts came.
+        for (chat, member) in [(ALICE, ALICE), (GROUP, BOB), (BOB_LID, BOB_LID)] {
+            s.keep_early_receipts(chat, member, &ids(&["m"]), DeliveryStatus::Read, false, 200).unwrap();
+            s.keep_early_receipts(chat, member, &ids(&["m"]), DeliveryStatus::Delivered, false, 100).unwrap();
+        }
+        s.add_alias(BOB_LID, BOB).unwrap();
+        for (chat, member) in [(ALICE, ALICE), (GROUP, BOB), (BOB, BOB)] {
+            let mut mine = msg(chat, "m", ME, "hi", 10);
+            mine.status = DeliveryStatus::Sent;
+            s.insert_message(&mine, true).unwrap();
+            assert_eq!(s.get_message(chat, "m").unwrap().unwrap().status, DeliveryStatus::Read, "{chat}");
+            let got: Vec<_> = s.receipts(chat, "m").unwrap().into_iter().map(|r| (r.jid, r.delivered, r.read)).collect();
+            assert_eq!(got, [(member.to_string(), Some(100), Some(200))], "{chat}");
+        }
+        assert_eq!(s.group_reads(GROUP).unwrap().len(), 1);
+        let left: i64 = s.conn.query_row("SELECT COUNT(*) FROM early_receipts", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn reading_on_the_phone_clears_what_was_read() {
+        let s = store();
+        let ids = |v: &[&str]| v.iter().map(|i| i.to_string()).collect::<Vec<_>>();
+        for (id, ts) in [("1", 10), ("2", 11), ("3", 12)] {
+            s.insert_message(&msg(ALICE, id, ALICE, "hi", ts), true).unwrap();
+        }
+        s.set_marked_unread(ALICE, true).unwrap();
+        // Read up to the second: the third is still unread.
+        s.read_elsewhere(ALICE, &ids(&["2"]), 50).unwrap();
+        assert_eq!(s.unread_count(ALICE).unwrap(), 1);
+        // The phone read 5 before we even got 4 and 5; 6 is new.
+        s.read_elsewhere(ALICE, &ids(&["5"]), 60).unwrap();
+        s.insert_message(&msg(ALICE, "4", ALICE, "hi", 13), true).unwrap();
+        s.insert_message(&msg(ALICE, "5", ALICE, "hi", 14), true).unwrap();
+        assert_eq!(s.unread_count(ALICE).unwrap(), 0);
+        s.insert_message(&msg(ALICE, "6", ALICE, "hi", 15), true).unwrap();
+        assert_eq!(s.unread_count(ALICE).unwrap(), 1);
+    }
+
+    /// Messages left at "Sent" by receipts dropped before migration 16.
+    #[test]
+    fn migration_repairs_dropped_read_receipts() {
+        let s = store();
+        for (chat, id, ts, status) in [
+            (ALICE, "old", 10, DeliveryStatus::Sent),
+            (ALICE, "read", 20, DeliveryStatus::Read),
+            (ALICE, "new", 30, DeliveryStatus::Sent),
+            (GROUP, "old", 10, DeliveryStatus::Sent),
+            (GROUP, "read", 20, DeliveryStatus::Read),
+        ] {
+            let mut m = msg(chat, id, ME, "hi", ts);
+            m.status = status;
+            s.insert_message(&m, true).unwrap();
+        }
+        s.conn.execute_batch("DROP TABLE early_receipts").unwrap();
+        s.conn.execute_batch(MIGRATIONS[15]).unwrap();
+        let status = |chat: &str, id: &str| s.get_message(chat, id).unwrap().unwrap().status;
+        assert_eq!(status(ALICE, "old"), DeliveryStatus::Read);
+        assert_eq!(status(ALICE, "new"), DeliveryStatus::Sent);
+        assert_eq!(status(GROUP, "old"), DeliveryStatus::Sent);
     }
 
     #[test]
@@ -3593,7 +3801,7 @@ mod tests {
                 .execute_batch(
                     "ALTER TABLE pending_edits DROP COLUMN stored_at; ALTER TABLE messages DROP COLUMN forwarded;
                      DROP TABLE deleted_for_me; ALTER TABLE chats DROP COLUMN marked_unread;
-                     DROP TABLE group_community; DROP TABLE group_reads; DROP TABLE receipts; DROP TABLE pins; DROP TABLE poll_secrets; DROP TABLE poll_votes; DROP TABLE stars;
+                     DROP TABLE group_community; DROP TABLE group_reads; DROP TABLE receipts; DROP TABLE pins; DROP TABLE poll_secrets; DROP TABLE poll_votes; DROP TABLE stars; DROP TABLE early_receipts;
                      PRAGMA user_version = 3",
                 )
                 .unwrap();

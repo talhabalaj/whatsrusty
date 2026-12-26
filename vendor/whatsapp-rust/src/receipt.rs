@@ -16,6 +16,31 @@ use wacore_binary::OwnedNodeRef;
 /// per chunk, so a large catch-up doesn't produce one oversized stanza.
 const MAX_RECEIPT_IDS_PER_STANZA: usize = 256;
 
+/// whatsapp-gpui patch: a chat read (or voice note played) on another of our own devices
+/// comes as a receipt our own account authored. Returns the chat it's about, or `None` for
+/// any other receipt. In a DM that's the peer named by `recipient` (`from` is us); in a
+/// group it's `from`. Newer upstream versions do this themselves (`address_receipt`).
+fn own_read_chat(
+    from: &Jid,
+    recipient: Option<&Jid>,
+    receipt_type: &ReceiptType,
+    author_is_own_account: bool,
+) -> Option<Jid> {
+    let is_read = matches!(
+        receipt_type,
+        ReceiptType::Read | ReceiptType::ReadSelf | ReceiptType::Played | ReceiptType::PlayedSelf
+    );
+    if !author_is_own_account || !is_read {
+        return None;
+    }
+    if from.is_group() {
+        return Some(from.clone());
+    }
+    recipient
+        .filter(|r| !from.is_status_broadcast() && (r.is_pn() || r.is_lid()))
+        .map(Jid::to_non_ad)
+}
+
 /// Pure builder for the delivery `<receipt>` node. Extracted so unit tests
 /// can assert wire shape without spinning a transport. Mirrors WA Web's
 /// `Send/DeliveryReceiptJob.js` — the participant gate there is
@@ -424,6 +449,7 @@ impl Client {
         let receipt_type_cow = attrs.optional_string("type");
         let receipt_type_str = receipt_type_cow.as_deref().unwrap_or("delivery");
         let participant = attrs.optional_jid("participant");
+        let recipient = attrs.optional_jid("recipient");
         // participant_pn -> sender_alt so the LID-PN cache warms from receipts too.
         let participant_pn = attrs.optional_jid("participant_pn");
         // Present when this receipt was drained from the offline queue on reconnect.
@@ -513,10 +539,25 @@ impl Client {
             from.observe()
         );
 
+        // whatsapp-gpui patch: see `own_read_chat`.
+        let own_read = own_read_chat(
+            &from,
+            recipient.as_ref(),
+            &receipt_type,
+            self.is_own_jid(&default_sender),
+        );
+        let receipt_type = match receipt_type {
+            ReceiptType::Read if own_read.is_some() => ReceiptType::ReadSelf,
+            ReceiptType::Played if own_read.is_some() => ReceiptType::PlayedSelf,
+            other => other,
+        };
+        let is_from_me = own_read.is_some();
+
         let receipt = Receipt::builder()
             .message_ids(message_ids)
             .source(crate::types::message::MessageSource {
-                chat: from,
+                chat: own_read.unwrap_or(from),
+                is_from_me,
                 sender: default_sender,
                 sender_alt: participant_pn,
                 ..Default::default()
@@ -2001,6 +2042,22 @@ mod tests {
     }
 
     /// Create a test client with an event collector registered.
+    #[test]
+    fn own_reads_name_the_chat() {
+        let me: Jid = "5511000000001@s.whatsapp.net".parse().unwrap();
+        let peer: Jid = "900000000001@lid".parse().unwrap();
+        let group: Jid = "120363000000000001@g.us".parse().unwrap();
+        let read = ReceiptType::Read;
+        // My phone read a DM: the chat is the recipient, not me.
+        assert_eq!(own_read_chat(&me, Some(&peer), &read, true), Some(peer.clone()));
+        assert_eq!(own_read_chat(&me, Some(&peer), &ReceiptType::ReadSelf, true), Some(peer.clone()));
+        assert_eq!(own_read_chat(&group, None, &read, true), Some(group.clone()));
+        // The peer read mine, my device only got a message, or no chat is named.
+        assert_eq!(own_read_chat(&peer, None, &read, false), None);
+        assert_eq!(own_read_chat(&me, Some(&peer), &ReceiptType::Delivered, true), None);
+        assert_eq!(own_read_chat(&me, None, &read, true), None);
+    }
+
     async fn setup_client_with_collector() -> (Arc<Client>, Arc<TestEventCollector>) {
         let backend = crate::test_utils::create_test_backend().await;
         let pm = Arc::new(
